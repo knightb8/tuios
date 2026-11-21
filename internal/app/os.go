@@ -1707,6 +1707,9 @@ type OS struct {
 	// themeHook is what the after-theme-change hook last saw. See
 	// theme_hook.go.
 	themeHook themeHookState
+	// themeEvent is the theme this client last reported for the theme
+	// event. See theme_event.go.
+	themeEvent themeEventState
 	// gradient is the focused border's gradient. See border_gradient.go.
 	gradient borderGradient
 	// themeEditor is the theme editor side sheet. See theme_editor.go.
@@ -1879,6 +1882,13 @@ type OS struct {
 	// input handler (PressKeys). Those keys are not the person's: the
 	// plugin approval dialog ignores them.
 	pressingTapeKeys bool
+	// runningScriptAction is true while RunAction runs an action for a tape,
+	// run-command or another program. The action is not the person's: a
+	// Reload config run that way does not turn on a new hook.
+	runningScriptAction bool
+	// hooksWaitTold is set once the client has said that config.toml has a
+	// hook that waits for Reload config. See hook_reload.go.
+	hooksWaitTold bool
 	// fileClip is what a copy or a cut in the files section captured, waiting
 	// for a paste. It holds paths and no bytes, so it costs nothing to carry.
 	fileClip fileClipboard
@@ -2311,6 +2321,11 @@ type Notification struct {
 	// Source names where the message came from, resolved when it was raised.
 	// Empty means tuios itself. See notifSourceName.
 	Source string
+
+	// Ambient marks a notice tuios raises on its own about what changed
+	// around this client. It never covers a live message that is not
+	// ambient. See queueNotification.
+	Ambient bool
 }
 
 // NotifTarget names the pane a message came from. The workspace is deliberately

@@ -2089,15 +2089,7 @@ func (m *OS) handleMsg(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	case sketchDrawnMsg:
 		// A diagram came in from the sketch plugin: the rich blocks are drawn
 		// again, which take it from loom's cache, and so are the surfaces.
-		m.blockGen++
-		m.blocksChanged()
-		for id, v := range m.tml.views {
-			if v.surface != nil {
-				v.surface.Invalidate()
-				m.markTMLDirty(id)
-			}
-		}
-		m.MarkAllDirty()
+		m.redrawDiagrams()
 		return m, nil
 
 	case PluginUIMsg:
@@ -2613,9 +2605,9 @@ func (m *OS) handleMsg(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 					// Only TML surfaces came or went. A program put them on
 					// the screen, and the person did not make a window.
 				} else if newWindowCount > oldWindowCount {
-					m.ShowNotification(fmt.Sprintf("Window created (%d total)", newWindowCount), "info", 2*time.Second)
+					m.showAmbientNotification(fmt.Sprintf("Window created (%d total)", newWindowCount), "info", 2*time.Second)
 				} else if newWindowCount < oldWindowCount {
-					m.ShowNotification(fmt.Sprintf("Window closed (%d remaining)", newWindowCount), "info", 2*time.Second)
+					m.showAmbientNotification(fmt.Sprintf("Window closed (%d remaining)", newWindowCount), "info", 2*time.Second)
 				}
 
 				// Workspace change notification. A scratch group shown or
@@ -3019,7 +3011,7 @@ func (m *OS) handleMsg(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 			// (e.g., when window was already at target position but PTY had stale dimensions)
 			m.SyncDaemonPTYDimensions()
 			if sizeChanged {
-				m.ShowNotification(fmt.Sprintf("Session size: %dx%d (%d clients)", msg.Width, msg.Height, msg.ClientCount), "info", 2*time.Second)
+				m.showAmbientNotification(fmt.Sprintf("Session size: %dx%d (%d clients)", msg.Width, msg.Height, msg.ClientCount), "info", 2*time.Second)
 			}
 		} else if m.DaemonClient.SessionSizedBySelf() {
 			// The box stayed and this client sets the size now. No retile
@@ -3588,6 +3580,21 @@ func (m *OS) handleMsg(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 				_ = m.DaemonClient.SendCommandResult(msg.RequestID, true, "command executed")
 			}
 			return m, tea.Batch(func() tea.Msg { return remoteSwitchSessionMsg{name: name} }, relisten)
+		case "leave_session":
+			// remove-worktree is about to kill the session this client
+			// shows. TapeArgs are that session and the live sessions it may
+			// go to. The answer names the one it picked and goes before the
+			// switch, as for switch_session, so the daemon kills only once
+			// the switch has shown. An error leaves the client to the kill.
+			if len(msg.TapeArgs) < 2 || msg.TapeArgs[0] != m.SessionName {
+				err = errfmt.Errorf("leave_session names a session this client does not show")
+				break
+			}
+			to := m.leaveTarget(msg.TapeArgs[1:])
+			if m.DaemonClient != nil && msg.RequestID != "" {
+				_ = m.DaemonClient.SendCommandResultWithData(msg.RequestID, true, "command executed", map[string]any{"session": to})
+			}
+			return m, tea.Batch(func() tea.Msg { return remoteSwitchSessionMsg{name: to} }, relisten)
 		case "notice":
 			// A line from the daemon for the dock, such as why a split did
 			// not follow ssh. Nothing changed, so nothing is pushed.

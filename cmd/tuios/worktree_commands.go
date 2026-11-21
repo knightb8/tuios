@@ -124,7 +124,8 @@ names. A branch that does not exist is created from --base, or from HEAD.
 
 The session is named <repo>-<branch>, with every slash in the branch turned
 into a hyphen. --name picks another name. The session attaches at once, or
-stays headless with --detach.
+stays headless with --detach. In a tuios pane, the client that shows the pane
+switches to the session. No client is drawn inside the pane.
 
 --agent starts an agent CLI in the session instead of a shell. Name it the
 way you type it: claude, codex, gemini. tuios recognises the agents its
@@ -146,7 +147,7 @@ repository is the one the current directory is in, found there by its
 origin URL, under the host's repos_root when [hosts.NAME] sets one. --clone
 clones it there when the host has no checkout. With --host, --repo names a
 directory on the host instead.`,
-		Example: `  # A new branch from HEAD, attached
+		Example: `  # A new branch from HEAD, attached, or shown in this client from a pane
   tuios worktree new feat/retry
 
   # A branch from main, headless, running Claude Code
@@ -232,6 +233,10 @@ removes them anyway.
 The branch is never deleted. Every commit made in the worktree stays in the
 repository.
 
+A client that shows the session switches to the session it showed before,
+or to another session, before the kill. With no other session, the client
+ends.
+
 HOST:SESSION removes a worktree session on another machine.`,
 		Example: `  tuios worktree rm api-feat-retry
   tuios worktree rm api-feat-retry --stash
@@ -286,8 +291,12 @@ the base commit. Otherwise the whole branch is sent. Nothing on the other
 machine is changed.
 
 The branch here has the same name as there, or the name --branch gives. A
-branch that already exists here is refused, so nothing is overwritten.`,
-		Example: `  # The second agent of a fan-out on build, attached here
+branch that already exists here is refused, so nothing is overwritten.
+
+The session attaches at once, or stays headless with --detach. In a tuios
+pane, the client that shows the pane switches to the session. No client is
+drawn inside the pane.`,
+		Example: `  # The second agent of a fan-out on build, attached, or shown in this client from a pane
   tuios worktree pull build:api-fan-add-retry-2
 
   # Under another branch name, headless
@@ -627,7 +636,7 @@ func runWorktreeNew(branch, repo, base, name, agent, host, prompt string, clone,
 		fmt.Printf("Attach with 'tuios attach %s'.\n", res.Session)
 		return nil
 	}
-	return runDaemonSessionOn(t.host, res.Session, false)
+	return showMadeSession(t.host, res.Session)
 }
 
 // listWorktrees calls list-worktrees on this machine and decodes the rows.
@@ -813,8 +822,11 @@ type removedWorktree struct {
 	StashMessage  string `json:"stash_message"`
 	Discarded     bool   `json:"discarded"`
 	SessionKilled bool   `json:"session_killed"`
-	Gone          bool   `json:"gone"`
-	Note          string `json:"note"`
+	// ClientsSwitched counts the clients moved to another session before
+	// the kill.
+	ClientsSwitched int    `json:"clients_switched"`
+	Gone            bool   `json:"gone"`
+	Note            string `json:"note"`
 }
 
 // sentences says what was removed, what was kept, and where the changes went.
@@ -835,6 +847,9 @@ func (r removedWorktree) sentences() string {
 		// The part nothing saves: git never stashes ignored files, and the
 		// removal deleted them without --force.
 		fmt.Fprintf(&b, "%d ignored %s deleted, and git never stashes ignored files.\n", r.Ignored, plural.Word(r.Ignored, "file was", "files were"))
+	}
+	if r.ClientsSwitched > 0 {
+		fmt.Fprintf(&b, "Switched %d %s to another session.\n", r.ClientsSwitched, plural.Word(r.ClientsSwitched, "client", "clients"))
 	}
 	if r.SessionKilled {
 		fmt.Fprintf(&b, "Killed session '%s'.", r.Session)

@@ -12866,6 +12866,20 @@ branch head with one change:
 | The plan names the program tuios runs | the line names `bin/sketch2` | `TestSketchPluginPlanNamesItsProgram`: "the plan of the sketch plugin does not name its program" | **caught** |
 | A dev build keeps installing the folder | the release name taken on every build (the `runningTag` check cut) | `TestPluginsReleaseNameBeatsAFolder`: "install pr-status on a dev build: exit status 1", tuios printing "this tuios is a dev build, which no release made, so it has no plugin assets" | **caught** |
 
+## The sketch plugin in the agents thread
+
+`TestCockpitThreadSketchPluginText` and `TestCockpitThreadSketchPluginPicture`
+show a reply with a timeline in the agents thread: with no plugin, with the
+plugin on and no program, and with a fake program, installed while the client
+runs. Run on 2026-11-20 on Linux, each control against the branch head with
+one change:
+
+| Claim | Control | Where it fails | Verdict |
+|---|---|---|---|
+| A plugin installed while the client runs draws the block when the agents view opens again | the `retrySketch` call cut from `OpenInbox` | `TestCockpitThreadSketchPluginText`: "the note says the plugin has no program" | **caught** |
+| The note says why the plugin did not draw the block | loom's note keeps "the sketch plugin draws timeline diagrams" and drops the error | `TestCockpitThreadSketchPluginText`: "the note says the plugin has no program" | **caught** |
+| A picture comes from the plugin's SVG | the SVG run in `drawMermaidPicture` replaced by an error | `TestCockpitThreadSketchPluginPicture`: "no picture where the card is" | **caught** |
+
 ## Native event hooks
 
 `TestPluginPRStatus` now runs `plugins/pr-status` with one manifest, its hook a
@@ -18571,4 +18585,129 @@ Run on 2026-11-19 on Linux, sim backend, against main at 61507834e. The control 
 ```sh
 TUIOS_E2E=1 TUIOS_E2E_BACKEND=sim TUIOS_E2E_BIN=/path/to/tuios \
   go test -count=1 -v -run '^(TestScreenshotRegionDragOpensThePreview|TestScreenshotTwoCapturesInOneSecondKeepBothFiles)$' .
+```
+
+## worktree rm of the session a client shows
+
+`TestWorktreeRmMovesTheAttachedClient` attaches a client to `plain`, switches it to a worktree session, and runs `tuios worktree rm` on that session. The client must go back to `plain` and stay up. A session named `aaa` sorts first, so a client that took the first other session would fail too.
+## worktree new from a pane
+
+`TestWorktreeNewFromAPaneSwitchesTheClient` types `tuios worktree new` without `--detach` into the pane of an attached client. The client must switch to the new session, and only one session may count as attached.
+## clear keeps the scrollback
+
+`TestClearKeepsScrollback` prints 200 rows in a daemon pane, then writes the bytes clear prints: ED 2, then ED 3. With the default, copy mode at the top and the daemon's capture must still show row-1. With `appearance.scrollback_keep_on_clear = false`, the history must go.
+
+Run on 2026-11-21 on Linux, real backend, against main at 6419a7d9f.
+
+| Control | Test | Result | Verdict |
+| --- | --- | --- | --- |
+| Main | `TestWorktreeRmMovesTheAttachedClient` | "worktree rm of the shown session: the client shows [], want plain". The client printed "Session \"repo-feat-one\" was terminated while you were attached." | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -v -run '^TestWorktreeRmMovesTheAttachedClient$' .
+| Main | `TestWorktreeNewFromAPaneSwitchesTheClient` | "worktree new from a pane: the client shows [plain repo-feat-inpane], want repo-feat-inpane". A second client ran inside the pane. | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -v -run '^TestWorktreeNewFromAPaneSwitchesTheClient$' .
+## A link label that follows the pointer onto the rail
+
+`TestHoverLightsEveryRunOfAnIDLink` now runs with the rail on. After the hover label is up, the pointer moves from the link straight onto a rail row, and the label and the underline must go. The rail takes that motion in `handleMouseMotion` before `TrackLinkPointer` runs, so before the fix nothing cleared the hover and the label stayed drawn over the rail.
+
+Run on 2026-11-19 on Linux (go1.27.4), real and sim backends, on a branch based on main at d83a5f7de. The control is this branch with one line cut. It is not committed.
+
+| Control | Test | Result | Verdict |
+| --- | --- | --- | --- |
+| No `DropLinkHover` on the sidebar branch of `handleMouseMotion` | `TestHoverLightsEveryRunOfAnIDLink` | "the link label stayed up after the pointer moved onto the rail: tuitest: WaitForDesc timed out after 10.009s" | **caught** |
+
+The overlay and rail-pane branches got the same call. This test does not reach them.
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^TestHoverLightsEveryRunOfAnIDLink$' -v .
+```
+
+## An agent's own work after a turn
+
+`TestProtocolPaneReportsOwnWorkAfterATurn` and `TestProtocolPaneReportsOwnWorkTwice` (`agent_protocol_own_work_test.go`) run the stand-in ACP version 2 agent, which for a prompt with "later" starts work of its own after the turn and for "later chain" stops it and starts it again. The first test sends a prompt while that work runs and checks that the agent's next own work, after the turn, is reported again; the second is its positive half, with no turn between.
+
+Run on Linux on 2026-11-20. The branch was based on main at 466a7e9d2. Each control is a build of the branch with one change in `internal/agentproto/session.go`; the branch passes both tests three times in one process.
+
+| Control | How | Test | Failure | Verdict |
+| --- | --- | --- | --- | --- |
+| Main, no fix | build of main | `TestProtocolPaneReportsOwnWorkAfterATurn` | "the agent's own work after the second turn is reported": "\"the agent is working on its own\" 1 times, list-agents reads \"done\"" | **caught**; `TestProtocolPaneReportsOwnWorkTwice` passes on main |
+| The prompt move cut (own work stays own work when a prompt is sent) | in `after`, `ev == evPrompt && p != workTurn` becomes `ev == evPrompt && p == workNone` | `TestProtocolPaneReportsOwnWorkAfterATurn` | "the own-work line stays at two and no stopped line shows": the pane prints "the agent stopped working on its own" before the second turn's "turn finished" | **caught** |
+| The idle move from own work cut | in `after`, the `ev == evAgentIdle && p == workOwn` case removed | `TestProtocolPaneReportsOwnWorkTwice` | "own work, its end and own work again are reported in order": "\"the agent is working on its own\" 1 times, \"the agent stopped working on its own\" 0 times, in order false, list-agents reads \"working\"" | **caught** |
+| The turn's end not wired | in `endTurn`, `s.work, _ = s.work.after(evTurnEnd)` removed | both | `TestProtocolPaneReportsOwnWorkAfterATurn`: "the pane never showed ECHO: later one \| the agent is working on its own", the input line reads "working, Ctrl+C cancels" after "turn finished"; `TestProtocolPaneReportsOwnWorkTwice`: "\"the agent is working on its own\" 0 times, ... list-agents reads \"done\"" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -v -run '^(TestProtocolPaneReportsOwnWorkAfterATurn|TestProtocolPaneReportsOwnWorkTwice)$' .
+```
+
+## The table of what a restricted connection may call
+
+`TestRestrictedTableNamesEveryVerbItAllows` in `internal/session/protocol_restricted_doc_test.go` reads the table after "What a restricted connection may call:" in `docs/protocol.md`. Every verb whose registry scope lets a restricted connection call it must be named once, in the row of its scope, no verb a restricted connection may not call is named, every name is a verb, and every row is the class of a scope or "everything else", which names no verb. On main at 768026bf6 the table missed 60 verbs the daemon answers, and the test names each of them.
+
+Run on 2026-11-20 on Linux. Each control is one change to the branch's `docs/protocol.md`, run alone and then restored.
+
+| Control | Test | Failure | Verdict |
+| --- | --- | --- | --- |
+| The whole table deleted | `TestRestrictedTableNamesEveryVerbItAllows` | "protocol.md has no table rows after \"What a restricted connection may call:\"" | **caught** |
+| `list-keys` named a second time in the open row | `TestRestrictedTableNamesEveryVerbItAllows` | "names \"list-keys\" 2 times (rows [\"open\" \"open\"]). Name it once, in the row \"open\"" | **caught** |
+| `kill-session`, a verb a restricted connection may not call, added to the open row | `TestRestrictedTableNamesEveryVerbItAllows` | "names \"kill-session\" (rows [\"open\"]), which a restricted connection may not call. Remove it, or give the verb a scope" | **caught** |
+| The row "task cards" renamed "tasks" | `TestRestrictedTableNamesEveryVerbItAllows` | "has a row \"tasks\", which is no class of a verb's scope" and ten of "names \"add-task\" in the row \"tasks\", and its scope puts it in the row \"task cards\". Move it" | **caught** |
+
+The cells "Under `own`" and "Under `read_only`" are prose and are not checked.
+
+```sh
+go test -count=1 -run '^TestRestrictedTableNamesEveryVerbItAllows$' ./internal/session/
+| Main | `TestClearKeepsScrollback/keep` | "the capture of e2e-clear-keep never matched": the history was gone | **caught** |
+| Main | `TestClearKeepsScrollback/drop` | passes: main always drops the history | not a control |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -v -run '^(TestClearKeepsScrollback|TestClearScrollback)$' .
+```
+
+## Pins in the agents view
+
+`TestCockpitNarrowFoldsRows/pin` presses `P` on the last Working agent and waits for its row to be first in Working. A new client must draw the same order, and `P` again must put `cache-1` first again.
+
+Run on 2026-11-21 on Linux, on main at 177fb9260 with this change. Each control is a local build that cuts one line. It is not committed.
+
+| Control | Failure | Verdict |
+| --- | --- | --- |
+| `buildCockpitRows` does not call `ckPinFirst` | `P did not pin migrate-c to the top of Working` | **caught** |
+| `sidebarState` does not write `AgentsPins` | `the pin did not outlive the client` | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^TestCockpitNarrowFoldsRows$/^pin$' -v .
+```
+
+## A mode notice under a notice tuios raises on its own
+
+`TestAModeNoticeStaysAboveANoticeItDidNotAsk` attaches two clients of different sizes. The client that did not size the session presses alt+esc, so the session takes its size and the daemon sends it the new size a moment after the key. The dock must show "Window management mode" with the size notice counted in +1 under it, and keep the mode notice up for a second.
+
+Run on 2026-11-21 on Linux, real backend, against main at 16ae1ca77.
+
+| Control | Test | Result | Verdict |
+| --- | --- | --- | --- |
+| Main | `TestAModeNoticeStaysAboveANoticeItDidNotAsk` | 3 of 3 runs: "the dock does not show the mode notice with the size notice counted under it". The dock showed "Session size: 120x40 (2 clients) +1". | **caught** |
+| This change | `TestAModeNoticeStaysAboveANoticeItDidNotAsk` | 15 of 15 runs pass | fixed |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -v -run '^TestAModeNoticeStaysAboveANoticeItDidNotAsk$' .
+## Coming home from a host asks for no retry
+
+`TestComingHomeFromAHostAsksForNoRetry` (`host_home_retry_test.go`) clicks from a session on a linked machine back to a session of this machine on the rail. The switch must land, and this machine's daemon log must hold no `Verb retry-host refused` line: this machine has no link to dial. A refusal made on purpose after the click home (`ls --host no-such-box`) must be in the same log first, so the check cannot pass on a log nothing reaches.
+
+Run on Linux on 2026-11-20. The branch passes it three times in one process (`-count=3`). The fix is one guard in `retryHostCmd`, so cutting it is the same build as main.
+
+| Control | How | Failure | Verdict |
+| --- | --- | --- | --- |
+| Main, no fix | `internal/app/host_signin.go` of main | "ASSERTION: this machine's daemon was asked for no retry of a link on the way home", the state was "Verb retry-host refused for client client-1795155023981241240: unknown_host" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^TestComingHomeFromAHostAsksForNoRetry$' -v .
 ```

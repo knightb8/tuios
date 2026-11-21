@@ -12,7 +12,8 @@
 #   - on a push, $CHANGES_BEFORE (github.event.before), but only for the five
 #     jobs that a push to main always filtered by path: ghostty, learn_web,
 #     clienttests, docker and nix. Every other job runs in full on main;
-#   - every other event runs everything.
+#   - every other event runs everything, and so does CHANGES_FULL=true (a
+#     pull request with the full-suite label).
 #
 # The rule is the same as e2e/tui/testselect: a path that no rule here names
 # and that is in no Go package runs everything. So do a change to a go.mod,
@@ -59,6 +60,8 @@ everything() {
 	out[pkgs]=all out[ghostty_pkgs]=all out[lint_libs]=all out[lib_alone]='["vt","sketch","nitpick","small"]'
 	emit
 }
+
+[ "${CHANGES_FULL:-}" != true ] || everything "the pull request has the full-suite label"
 
 # The five jobs a push to main ran only on a path match keep that rule.
 pathgated=(ghostty learn_web clienttests docker nix)
@@ -108,15 +111,20 @@ while IFS= read -r p; do
 	pkg=must
 	case $p in
 	# Files no job reads.
-	.github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE/* | .github/contributors-exclude | .github/dependabot.yml | .github/flaky-tests.txt) pkg=no ;;
+	.github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE/* | .github/contributors-exclude | .github/dependabot.yml) pkg=no ;;
 	# Workflows no job of ci.yml runs: e2e-tui.yml selects its own tests, and
 	# the rest never run on a pull request.
 	.github/workflows/e2e-tui.yml | .github/workflows/e2e-tui-map.yml | .github/workflows/e2e-kitty.yml | .github/workflows/fuzz.yml | .github/workflows/release.yml | .github/workflows/docker-publish.yml | .github/workflows/update-nix.yml | .github/workflows/contributors.yml | .github/workflows/star-history.yml | .github/workflows/issue-labeler.yml) pkg=no ;;
 	.github/*) everything "$p changed" ;;
-	scripts/ci-changes.sh | scripts/go-test-affected.sh | scripts/go-test-lanes.sh | scripts/go-test-lanes-test.sh | scripts/retry-flaky.sh) everything "$p changed" ;;
+	scripts/ci-changes.sh | scripts/go-test-affected.sh | scripts/go-test-lanes.sh | scripts/go-test-lanes-test.sh) everything "$p changed" ;;
 	scripts/library-pins.sh) f[pins]=1 f[go]=1 pkg=no ;;
 	scripts/binary-size.sh | scripts/binary-size-report.sh) f[binary_size]=1 pkg=no ;;
 	scripts/check.sh | scripts/platforms.txt) f[go]=1 pkg=no ;;
+	# The noinline list sets the GOFLAGS of every shipped or measured build of
+	# cmd/tuios: binary size, the image, the mixed-version build and the
+	# example tape build of go test ./.... The internal/lint tests check the
+	# list and every build path that reads it.
+	scripts/noinline-packages.txt | scripts/goflags.sh) f[binary_size]=1 f[docker]=1 f[mixed]=1 f[go]=1 f[lint_tests]=1 pkg=no ;;
 	scripts/ghostty-lib.sh | scripts/minisign/*) f[ghostty]=1 pkg=no ;;
 	scripts/e2e-mixed-versions.sh) f[mixed]=1 pkg=no ;;
 	scripts/e2e-*.sh | scripts/fuzz-target.sh | scripts/contributors*.sh | scripts/contributors-mosaic.go | scripts/star-history.sh | scripts/rebase.sh | scripts/vt-rename.sh | scripts/install.sh | scripts/zigcc/*) pkg=no ;;
@@ -202,6 +210,12 @@ for n in pkgs win mac wasm gpk bin bindarwin; do
 done
 pkgs=$(cat "$tmp/pkgs") win=$(cat "$tmp/win") mac=$(cat "$tmp/mac") wasm=$(cat "$tmp/wasm")
 gpk=$(cat "$tmp/gpk") bin=$(cat "$tmp/bin") bindarwin=$(cat "$tmp/bindarwin")
+# go-test-affected.sh finds a test that reads a changed file only by a "../"
+# path in the same file. The internal/lint tests read from the repository
+# root, so a rule above names them.
+if [ -n "${f[lint_tests]:-}" ]; then
+	pkgs=$(printf '%s\n%s\n' "$pkgs" github.com/Gaurav-Gosain/tuios/internal/lint | grep . | sort -u)
+fi
 
 # The packages whose tests link the emulator, as ghostty-vt.yml finds them.
 vtlinked=$(go list -tags ghostty -test -f '{{.ForTest}} {{join .Deps " "}}' "${ALL[@]}" 2>/dev/null |
