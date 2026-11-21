@@ -1161,7 +1161,7 @@ type PTY struct {
 	// different lock from app.OS.terminalMu and the two never coexist.
 	//
 	//   LOCK ORDER (within the daemon):
-	//       PTY.terminalMu  ->  (nothing)
+	//       textClock.mu  ->  PTY.terminalMu  ->  (nothing)
 	//
 	//   It is a leaf lock. No holder may take p.outputMu, send on a channel,
 	//   or touch p.pty while holding it. Resize deliberately drops it before
@@ -1371,6 +1371,10 @@ type PTY struct {
 	// is written on the PTY read goroutine and read by the daemon's output-stall
 	// heuristic, so it is an atomic rather than guarded by a lock.
 	lastOutput atomic.Int64
+
+	// textClock is when the text on this PTY's screen last changed, as the
+	// silence timer reads it. See agent_text_clock.go.
+	textClock textClock
 
 	// humanKeyAt is the unix-nano time a person last typed into this pane
 	// through a client, focus and mouse reports left out. The delivery queue

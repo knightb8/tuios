@@ -1018,16 +1018,41 @@ func (s *Session) applyStallHeuristic(now time.Time, stall time.Duration, lastOu
 	// Candidates are collected before anything is written, because look reads a
 	// pane's screen and may publish a state of its own, and that goes through
 	// ApplyAgentReport, which takes the lock mutateState is holding.
-	type candidate struct{ windowID, ptyID string }
+	//
+	// The clocks are read with no state lock held. lastOutput takes the PTY
+	// table, the text clock and the emulator's lock, and a chunk the emulator is
+	// busy with holds that lock for as long as it takes to apply, so reading
+	// under stateMu stalled every state read behind it.
+	type candidate struct {
+		windowID, ptyID string
+		stateAt         int64
+	}
 	var pending []candidate
 	s.stateMu.RLock()
 	for i := range s.state.Windows {
 		w := &s.state.Windows[i]
-		if w.AgentState == AgentStateWorking && stalledAt(w.AgentStateAt, w.PTYID, cutoff, lastOutput) {
-			pending = append(pending, candidate{w.ID, w.PTYID})
+		if w.AgentState == AgentStateWorking {
+			pending = append(pending, candidate{w.ID, w.PTYID, w.AgentStateAt})
 		}
 	}
 	s.stateMu.RUnlock()
+	clocks := make(map[string]int64, len(pending))
+	readClocks := func() {
+		for _, c := range pending {
+			if c.ptyID != "" {
+				clocks[c.ptyID] = lastOutput(c.ptyID)
+			}
+		}
+	}
+	clock := func(ptyID string) int64 { return clocks[ptyID] }
+	readClocks()
+	kept := pending[:0]
+	for _, c := range pending {
+		if stalledAt(c.stateAt, c.ptyID, cutoff, clock) {
+			kept = append(kept, c)
+		}
+	}
+	pending = kept
 	if len(pending) == 0 {
 		return 0
 	}
@@ -1049,6 +1074,9 @@ func (s *Session) applyStallHeuristic(now time.Time, stall time.Duration, lastOu
 			kept = append(kept, c)
 		}
 		pending = kept
+		// Output that landed while look ran counts, so the clocks are read
+		// again here and not under the write lock below.
+		readClocks()
 	}
 
 	flipped := 0
@@ -1059,15 +1087,20 @@ func (s *Session) applyStallHeuristic(now time.Time, stall time.Duration, lastOu
 				continue
 			}
 			w := &st.Windows[idx]
+			// The pane behind the window may have been swapped since the
+			// first pass, and the clocks were read for the old one.
+			if w.PTYID != c.ptyID {
+				continue
+			}
 			// Re-checked because look ran between the two passes and may have
 			// moved the pane out of working, which is the whole point of it.
-			if w.AgentState != AgentStateWorking || !stalledAt(w.AgentStateAt, w.PTYID, cutoff, lastOutput) {
+			if w.AgentState != AgentStateWorking || !stalledAt(w.AgentStateAt, w.PTYID, cutoff, clock) {
 				continue
 			}
 			// The turn ended when the pane went quiet, not now.
 			workEnd := w.AgentStateAt
 			if w.PTYID != "" {
-				workEnd = max(workEnd, lastOutput(w.PTYID))
+				workEnd = max(workEnd, clock(w.PTYID))
 			}
 			s.noteWorkEndLocked(w.ID, workEnd)
 			w.AgentState = quiet
