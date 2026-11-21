@@ -2585,6 +2585,9 @@ func (m *OS) handleMsg(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 				// to start in terminal mode, enter it now that there is a focused
 				// window to type into.
 				m.maybeEnterPendingTerminalMode()
+				// An open navigator lists the attached session from the
+				// windows just applied, not from the ones it opened on.
+				m.navigatorRefreshCurrent()
 				// The focus says whether a scratch group is on the screen, and
 				// a scratch pane that arrives takes the keyboard.
 				m.syncScratchView()

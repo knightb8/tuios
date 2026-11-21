@@ -498,6 +498,59 @@ func (m *OS) navigatorSessions() []navSession {
 	return out
 }
 
+// navigatorRefreshCurrent rebuilds the attached session's entry in the open
+// navigator from the windows this client holds now. A state sync calls it:
+// the answer to a commander verb lands before the daemon's state does, so the
+// tree rebuilt then still reads the old windows (DR-0002). The other sessions
+// keep what the detail load read. Each panel keeps its cursor on its row.
+func (m *OS) navigatorRefreshCurrent() {
+	nav := &m.navigator
+	if !nav.open {
+		return
+	}
+	idx := -1
+	for i := range nav.sessions {
+		if nav.sessions[i].Current {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	rows := m.navigatorRows()
+	keyAt := func(l *listnav.State) (string, bool) {
+		if l.Cursor < 0 || l.Cursor >= len(rows) {
+			return "", false
+		}
+		return m.navRowKey(rows[l.Cursor]), true
+	}
+	leftKey, leftOK := keyAt(&nav.list)
+	rightKey, rightOK := keyAt(&nav.rightList)
+
+	fresh := m.navigatorCurrentSession()
+	fresh.Title = nav.sessions[idx].Title
+	nav.sessions[idx] = fresh
+
+	rows = m.navigatorRows()
+	selectIn := func(l *listnav.State, key string) {
+		for i, r := range rows {
+			if m.navRowKey(r) == key {
+				l.Cursor = i
+				return
+			}
+		}
+		l.Cursor = min(l.Cursor, max(len(rows)-1, 0))
+	}
+	if leftOK {
+		selectIn(&nav.list, leftKey)
+	}
+	if rightOK {
+		selectIn(&nav.rightList, rightKey)
+	}
+	m.MarkAllDirty()
+}
+
 // navigatorCurrentSession is the attached session from live state, with each
 // pane's screen text read from this client's own copy of it.
 func (m *OS) navigatorCurrentSession() navSession {
