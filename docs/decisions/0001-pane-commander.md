@@ -144,7 +144,7 @@ In upstream `tuios`, `navigatorRows()` evaluated `m.navExpanded(s.key(), s.Curre
 ---
 
 ## 5. Proactive Move Preview & Sibling Placement
-1. **Real-Time Action Preview**: Top search bar continuously renders preview before `m` is pressed (`→ Move ...` in green when valid, `✕ Invalid ...` in warning/muted when invalid).
+1. **Real-Time Action Preview**: Top search bar continuously renders preview before `m` is pressed (`[m] Move ...` when valid, see DR-0003; `✕ Invalid ...` in warning/muted when invalid).
 2. **Context Hints**: `m move` when valid vs `m move (off)` when invalid.
 3. **Sibling Placement**: Dropping a pane onto another pane places it underneath (`side: "down"` via daemon layout `beside`).
 4. **Workspace Reordering**: Dropping a workspace onto another in the same session calls `set-workspace-order`.

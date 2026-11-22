@@ -255,8 +255,11 @@ func (m *OS) renderNavigator() (string, overlay.Geometry, []overlayRowHit) {
 			footer = nav.cmdNotice
 		} else if nav.loading {
 			footer = "Reading the other sessions…"
-		} else if prev, _ := m.NavigatorMovePreview(); prev != "" {
+		} else if prev, valid := m.NavigatorMovePreview(); prev != "" {
 			footer = prev
+			if valid {
+				footer = navPreviewKey + prev
+			}
 		}
 		rightBox := overlay.Box{
 			Title: "Right", Note: rightNote, Footer: footer,
@@ -350,6 +353,9 @@ func (m *OS) navigatorCount(rows []navRow) string {
 	return fmt.Sprintf("%d/%d", n, total)
 }
 
+// navPreviewKey leads a valid move preview: the key that makes the move.
+const navPreviewKey = "[m] "
+
 // navigatorSearchLine is the search line: the query and a cursor while the
 // keyboard is in it, else what / searches.
 func (m *OS) navigatorSearchLine(width int, bg color.Color, pal overlay.Palette) string {
@@ -377,7 +383,9 @@ func (m *OS) navigatorSearchLine(width int, bg color.Color, pal overlay.Palette)
 	case m.navCommander() && !nav.searching:
 		if prev, valid := m.NavigatorMovePreview(); prev != "" {
 			if valid {
-				return sigil + st.Foreground(pal.Success).Bold(true).Render("→ ") + st.Foreground(pal.AccentBright).Render(overlay.Truncate(prev, max(room-2, 1)))
+				// The key that would do it comes first, so a proposal never
+				// reads like the notice of a move already made (DR-0003).
+				return sigil + st.Foreground(pal.Success).Bold(true).Render(navPreviewKey) + st.Foreground(pal.AccentBright).Render(overlay.Truncate(prev, max(room-len(navPreviewKey), 1)))
 			}
 			return sigil + st.Foreground(pal.Warn).Bold(true).Render("✕ ") + st.Foreground(pal.FgMute).Render(overlay.Truncate(prev, max(room-2, 1)))
 		}

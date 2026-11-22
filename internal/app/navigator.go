@@ -109,6 +109,38 @@ func (p *navPane) setText(text []string) {
 	}
 }
 
+// label is what a preview or notice calls the pane: its display name, else
+// its title, else its ID. The tree rows name it the same way (DR-0003).
+func (p *navPane) label() string {
+	switch {
+	case p.Name != "":
+		return p.Name
+	case p.Title != "":
+		return p.Title
+	}
+	return p.ID
+}
+
+// navMoveTense turns a move preview, which reads as a proposal ("Move ...",
+// "Reorder ..."), into the notice for a move that is out (inFlight, "Moving
+// ...…") or done ("Moved ..."), so the three never read alike (DR-0003).
+func navMoveTense(preview string, inFlight bool) string {
+	for _, verb := range [][3]string{{"Move ", "Moving ", "Moved "}, {"Reorder ", "Reordering ", "Reordered "}} {
+		rest, ok := strings.CutPrefix(preview, verb[0])
+		if !ok {
+			continue
+		}
+		if inFlight {
+			return verb[1] + rest + "…"
+		}
+		return verb[2] + rest
+	}
+	if inFlight {
+		return preview + "…"
+	}
+	return preview
+}
+
 // navSession is one session in the navigator.
 type navSession struct {
 	// Host is the machine the session is on. Empty is the machine this client
@@ -1392,30 +1424,30 @@ func (m *OS) NavigatorMovePreview() (preview string, valid bool) {
 			}
 			dstPane := dstSess.Panes[dstRow.Pane]
 			if srcPane.ID == dstPane.ID {
-				return fmt.Sprintf("Pane '%s' is already selected", srcPane.Title), false
+				return fmt.Sprintf("Pane '%s' is already selected", srcPane.label()), false
 			}
 			if srcSess.Name == dstSess.Name && srcPane.Workspace == dstPane.Workspace {
-				return fmt.Sprintf("Move '%s' underneath '%s'", srcPane.Title, dstPane.Title), true
+				return fmt.Sprintf("Move '%s' underneath '%s'", srcPane.label(), dstPane.label()), true
 			}
-			return fmt.Sprintf("Move '%s' under '%s' (%s · w%d)", srcPane.Title, dstPane.Title, dstSess.Name, m.workspaceDisplayNumber(dstPane.Workspace)), true
+			return fmt.Sprintf("Move '%s' under '%s' (%s · w%d)", srcPane.label(), dstPane.label(), dstSess.Name, m.workspaceDisplayNumber(dstPane.Workspace)), true
 
 		case navRowWorkspace:
 			dstWs := dstRow.Workspace
 			dispDstWs := m.workspaceDisplayNumber(dstWs)
 			if srcSess.Name == dstSess.Name && srcPane.Workspace == dstWs {
-				return fmt.Sprintf("Pane '%s' is already in workspace %d", srcPane.Title, dispDstWs), false
+				return fmt.Sprintf("Pane '%s' is already in workspace %d", srcPane.label(), dispDstWs), false
 			}
-			return fmt.Sprintf("Move '%s' into %s (w%d)", srcPane.Title, dstSess.Name, dispDstWs), true
+			return fmt.Sprintf("Move '%s' into %s (w%d)", srcPane.label(), dstSess.Name, dispDstWs), true
 
 		case navRowSession:
 			if srcSess.Name == dstSess.Name {
-				return fmt.Sprintf("Pane '%s' is already in session '%s'", srcPane.Title, dstSess.Name), false
+				return fmt.Sprintf("Pane '%s' is already in session '%s'", srcPane.label(), dstSess.Name), false
 			}
 			dstWs := 1
 			if len(dstSess.Panes) > 0 {
 				dstWs = dstSess.Panes[0].Workspace
 			}
-			return fmt.Sprintf("Move '%s' into session '%s' (w%d)", srcPane.Title, dstSess.Name, m.workspaceDisplayNumber(dstWs)), true
+			return fmt.Sprintf("Move '%s' into session '%s' (w%d)", srcPane.label(), dstSess.Name, m.workspaceDisplayNumber(dstWs)), true
 		}
 	}
 
@@ -1513,7 +1545,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 	if srcRow.Kind == navRowPane {
 		srcPane := srcSess.Panes[srcRow.Pane]
 		windowID := srcPane.ID
-		m.navigator.cmdNotice = preview + "…"
+		m.navigator.cmdNotice = navMoveTense(preview, true)
 		m.MarkAllDirty()
 
 		isSiblingMove := (dstRow.Kind == navRowPane)
@@ -1556,7 +1588,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 					})
 				}
 			}
-			notice := preview
+			notice := navMoveTense(preview, false)
 			if err != nil {
 				notice = fmt.Sprintf("Move failed: %v", err)
 			}
@@ -1582,7 +1614,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 			if !slices.Contains(newOrder, srcWs) {
 				newOrder = append(newOrder, srcWs)
 			}
-			m.navigator.cmdNotice = preview + "…"
+			m.navigator.cmdNotice = navMoveTense(preview, true)
 			m.MarkAllDirty()
 
 			return func() tea.Msg {
@@ -1595,7 +1627,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 					"session": fromSess,
 					"order":   newOrder,
 				})
-				notice := preview
+				notice := navMoveTense(preview, false)
 				if err != nil {
 					notice = fmt.Sprintf("Reorder failed: %v", err)
 				}
@@ -1609,7 +1641,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 				panesToMove = append(panesToMove, p.ID)
 			}
 		}
-		m.navigator.cmdNotice = preview + "…"
+		m.navigator.cmdNotice = navMoveTense(preview, true)
 		m.MarkAllDirty()
 
 		return func() tea.Msg {
@@ -1631,7 +1663,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 					return NavigatorCmdDoneMsg{Notice: fmt.Sprintf("Move failed: %v", err), Err: err}
 				}
 			}
-			return NavigatorCmdDoneMsg{Notice: preview, Err: nil}
+			return NavigatorCmdDoneMsg{Notice: navMoveTense(preview, false), Err: nil}
 		}
 	}
 	return nil
