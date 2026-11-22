@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/Gaurav-Gosain/tuios/internal/listnav"
 	"github.com/Gaurav-Gosain/tuios/internal/overlay"
 	"github.com/Gaurav-Gosain/tuios/internal/plural"
 	"github.com/Gaurav-Gosain/tuios/internal/theme"
@@ -201,15 +202,19 @@ func (m *OS) renderNavigator() (string, overlay.Geometry, []overlayRowHit) {
 		leftActive := !nav.searching && nav.activeSide == 0
 		rightActive := !nav.searching && nav.activeSide == 1
 
-		// Left tree box
-		leftList := make([]string, 0, lines)
-		endLeft := min(nav.list.Scroll+visible, len(rows))
-		for i := nav.list.Scroll; i < endLeft; i++ {
-			st := overlay.RowState{Cursor: i == nav.list.Cursor, Focused: leftActive}
-			for _, l := range m.navigatorItem(rows[i], st, listW, pal) {
-				leftList = append(leftList, pal.Row(l, listW, st, bg))
+		// The ghost of the move under the cursors is drawn in the panel that
+		// holds the target cursor, the inactive one (DR-0004).
+		var leftGhost, rightGhost *navGhost
+		if g, ok := m.navMoveGhost(); ok && !nav.searching {
+			if nav.activeSide == 0 {
+				rightGhost = &g
+			} else {
+				leftGhost = &g
 			}
 		}
+
+		// Left tree box
+		leftList := m.navPanelLines(rows, &nav.list, visible, lines, listW, leftActive, leftGhost, pal)
 		if len(rows) == 0 {
 			empty := overlay.Empty{Message: "No sessions", Hint: overlay.Hint{Key: "esc", Label: "close"}}
 			leftList = append(leftList, empty.Lines(listW, lines, bg, pal)...)
@@ -229,14 +234,7 @@ func (m *OS) renderNavigator() (string, overlay.Geometry, []overlayRowHit) {
 		}.Render(bg, pal)
 
 		// Right tree box
-		rightList := make([]string, 0, lines)
-		endRight := min(nav.rightList.Scroll+visible, len(rows))
-		for i := nav.rightList.Scroll; i < endRight; i++ {
-			st := overlay.RowState{Cursor: i == nav.rightList.Cursor, Focused: rightActive}
-			for _, l := range m.navigatorItem(rows[i], st, previewW, pal) {
-				rightList = append(rightList, pal.Row(l, previewW, st, bg))
-			}
-		}
+		rightList := m.navPanelLines(rows, &nav.rightList, visible, lines, previewW, rightActive, rightGhost, pal)
 		if len(rows) == 0 {
 			empty := overlay.Empty{Message: "No sessions", Hint: overlay.Hint{Key: "esc", Label: "close"}}
 			rightList = append(rightList, empty.Lines(previewW, lines, bg, pal)...)
@@ -406,6 +404,7 @@ type navInks struct {
 	ground                   color.Color
 	fg, dim, mute, edge      color.Color
 	command, current, accent color.Color
+	warn                     color.Color
 	hit                      lipgloss.Style
 }
 
@@ -424,6 +423,7 @@ func navRowInks(ground color.Color, pal overlay.Palette) navInks {
 		command: theme.Readable(pal.Info, ground),
 		current: theme.Readable(pal.Success, ground),
 		accent:  theme.Readable(pal.Accent, ground),
+		warn:    theme.Readable(pal.Warning, ground),
 		// At 16 colours the accent may be a slot close to the name's own
 		// ink, so a match is underlined as well as bold there.
 		hit: overlay.Style(ground).Foreground(theme.Readable(pal.AccentBright, ground)).Bold(true).Underline(pal.Depth == overlay.Depth16),
@@ -654,6 +654,66 @@ func (m *OS) navigatorItem(r navRow, st overlay.RowState, width int, pal overlay
 	return []string{navSpans(width, left, right, k)}
 }
 
+// navPanelLines draws one commander panel's rows from its own scroll, at
+// most lines of them. With a ghost, the source row is drawn dimmed and the
+// ghost line follows its row; when that would push the cursor's row out of
+// the panel, the panel is drawn one line further down for the frame. The
+// rows and the panel's scroll are not changed (DR-0004).
+func (m *OS) navPanelLines(rows []navRow, l *listnav.State, visible, lines, width int, focused bool, ghost *navGhost, pal overlay.Palette) []string {
+	bg := pal.Surface
+	out := make([]string, 0, lines+1)
+	cursorLine, ghostLine := -1, -1
+	end := min(l.Scroll+visible, len(rows))
+	for i := l.Scroll; i < end; i++ {
+		st := overlay.RowState{Cursor: i == l.Cursor, Focused: focused}
+		if st.Cursor {
+			cursorLine = len(out)
+		}
+		for _, line := range m.navigatorItem(rows[i], st, width, pal) {
+			if ghost != nil && i == ghost.Dim {
+				line = overlay.Style(navGround(st, pal)).Foreground(pal.FgMute).Faint(true).Render(ansi.Strip(line))
+			}
+			out = append(out, pal.Row(line, width, st, bg))
+		}
+		if ghost != nil && i == ghost.After {
+			ghostLine = len(out)
+			out = append(out, m.navGhostLine(*ghost, width, pal))
+		}
+	}
+	if len(out) > lines && ghostLine >= lines {
+		off := min(ghostLine-lines+1, max(cursorLine, 0))
+		out = out[off:]
+	}
+	return out
+}
+
+// navGhostLine is a ghost's line: muted and in italics, or in the warning
+// ink when the move cannot land.
+func (m *OS) navGhostLine(g navGhost, width int, pal overlay.Palette) string {
+	bg := pal.Surface
+	k := navRowInks(bg, pal)
+	ink := k.ink(k.mute).Italic(true)
+	if g.Blocked {
+		ink = k.ink(theme.Readable(pal.Warn, bg)).Bold(true)
+	}
+	line := navSpans(width, k.ink(k.fg).Render("   ")+ink.Render(g.Text), "", k)
+	return pal.Row(line, width, overlay.RowState{}, bg)
+}
+
+// navCapacity is a session row's workspace room in commander mode: "2/9 ws",
+// or "9/9 FULL" in the caution ink at its bound. Empty when the session's
+// workspaces are not known (DR-0004).
+func (m *OS) navCapacity(s *navSession, k navInks) string {
+	if !m.navCommander() || s.Note != "" || (len(s.Panes) == 0 && s.Count > 0) {
+		return ""
+	}
+	used, bound := len(s.workspaces()), m.navBound(s)
+	if used >= bound {
+		return k.ink(k.warn).Bold(true).Render(fmt.Sprintf("  %d/%d FULL", used, bound))
+	}
+	return k.ink(k.mute).Render(fmt.Sprintf("  %d/%d ws", used, bound))
+}
+
 // navSessionSpans is a session row: its name bold in its own colour and its
 // machine, and on the right what is known of it.
 func (m *OS) navSessionSpans(s *navSession, k navInks) (left, right string) {
@@ -673,6 +733,9 @@ func (m *OS) navSessionSpans(s *navSession, k navInks) (left, right string) {
 		right = k.ink(k.current).Render("current") + k.ink(k.mute).Render("  "+strconv.Itoa(s.Count))
 	default:
 		right = k.ink(k.mute).Render(strconv.Itoa(s.Count))
+	}
+	if s.Note == "" {
+		right += m.navCapacity(s, k)
 	}
 	return left, right
 }

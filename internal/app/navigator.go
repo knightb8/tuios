@@ -21,6 +21,7 @@ import (
 	"github.com/Gaurav-Gosain/tuios/internal/federation"
 	"github.com/Gaurav-Gosain/tuios/internal/jsonx"
 	"github.com/Gaurav-Gosain/tuios/internal/listnav"
+	"github.com/Gaurav-Gosain/tuios/internal/plural"
 	"github.com/Gaurav-Gosain/tuios/internal/session"
 	"github.com/Gaurav-Gosain/tuios/internal/terminal"
 	"github.com/Gaurav-Gosain/tuios/internal/testknob"
@@ -162,6 +163,9 @@ type navSession struct {
 	// pane at its prompt can say what it is running. Empty when the daemon
 	// did not say.
 	Shell string
+	// Bound is how many workspaces the session may have, its daemon's
+	// num_workspaces. Zero is not known yet; see navBound.
+	Bound int
 }
 
 // key is the session's identity in the navigator.
@@ -212,6 +216,41 @@ func (s *navSession) workspaces() []int {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// freeWorkspace is the lowest workspace number in 1..bound that holds no pane
+// and no name, and false when the session is full.
+func (s *navSession) freeWorkspace(bound int) (int, bool) {
+	used := s.workspaces()
+	for ws := 1; ws <= bound; ws++ {
+		if !slices.Contains(used, ws) {
+			return ws, true
+		}
+	}
+	return 0, false
+}
+
+// paneCount is how many of the session's panes are on workspace ws.
+func (s *navSession) paneCount(ws int) int {
+	n := 0
+	for _, p := range s.Panes {
+		if p.Workspace == ws {
+			n++
+		}
+	}
+	return n
+}
+
+// navBound is session s's workspace bound: what its daemon said, else this
+// client's own, else the daemon's default of 9 (DR-0004).
+func (m *OS) navBound(s *navSession) int {
+	if s.Bound > 0 {
+		return s.Bound
+	}
+	if m.NumWorkspaces > 0 {
+		return m.NumWorkspaces
+	}
+	return 9
 }
 
 // navRowKind is what a navigator row stands for.
@@ -590,7 +629,7 @@ func (m *OS) navigatorCurrentSession() navSession {
 	if name == "" {
 		name = "local"
 	}
-	s := navSession{Name: name, Title: name, Current: true, WorkspaceNames: map[int]string{}, Shell: m.navClientShell()}
+	s := navSession{Name: name, Title: name, Current: true, WorkspaceNames: map[int]string{}, Shell: m.navClientShell(), Bound: m.NumWorkspaces}
 	maps.Copy(s.WorkspaceNames, m.WorkspaceNames)
 	for i, w := range m.Windows {
 		if w == nil || hiddenFromLists(w) {
@@ -937,8 +976,10 @@ func navLoadSession(ctx context.Context, c *session.VerbClient, host, name strin
 	{
 		var info struct {
 			Names map[string]string `json:"workspace_names"`
+			Bound int               `json:"num_workspaces"`
 		}
 		if jsonx.Unmarshal(raw, &info) == nil {
+			s.Bound = info.Bound
 			for k, v := range info.Names {
 				if n, err := strconv.Atoi(k); err == nil {
 					s.WorkspaceNames[n] = v
@@ -1490,11 +1531,151 @@ func (m *OS) NavigatorMovePreview() (preview string, valid bool) {
 			if srcSess.Name == dstSess.Name {
 				return fmt.Sprintf("Workspace %d is already in session '%s'", dispSrcWs, srcSess.Name), false
 			}
-			return fmt.Sprintf("Move workspace %d (%d panes) into session '%s'", dispSrcWs, n, dstSess.Name), true
+			// It arrives as a workspace of its own, so it needs a free
+			// number there (DR-0004).
+			bound := m.navBound(&dstSess)
+			ws, ok := dstSess.freeWorkspace(bound)
+			if !ok {
+				return fmt.Sprintf("Session '%s' is full (%d/%d workspaces)", dstSess.Name, len(dstSess.workspaces()), bound), false
+			}
+			return fmt.Sprintf("Move workspace %d (%d panes) into session '%s' as w%d", dispSrcWs, n, dstSess.Name, m.workspaceDisplayNumber(ws)), true
 		}
 	}
 
 	return "", false
+}
+
+// navMoveTarget is the workspace of the destination session that a move of
+// src onto dst lands in. A workspace dropped on another session's header
+// takes that session's first free number, and ok is false when it has none.
+// The preview, the ghost and the move all read it (DR-0004).
+func (m *OS) navMoveTarget(src, dst navRow) (ws int, ok bool) {
+	dstSess := &m.navigator.sessions[dst.Session]
+	switch dst.Kind {
+	case navRowPane:
+		return dstSess.Panes[dst.Pane].Workspace, true
+	case navRowWorkspace:
+		return dst.Workspace, true
+	}
+	if src.Kind == navRowWorkspace && src.Session != dst.Session {
+		return dstSess.freeWorkspace(m.navBound(dstSess))
+	}
+	if len(dstSess.Panes) > 0 {
+		return dstSess.Panes[0].Workspace, true
+	}
+	return 1, true
+}
+
+// navReorderOrder is the session's workspaces with src moved to just after
+// dst, the order set-workspace-order is sent.
+func navReorderOrder(existing []int, src, dst int) []int {
+	var order []int
+	for _, ws := range existing {
+		if ws == src {
+			continue
+		}
+		order = append(order, ws)
+		if ws == dst {
+			order = append(order, src)
+		}
+	}
+	if !slices.Contains(order, src) {
+		order = append(order, src)
+	}
+	return order
+}
+
+// navGhost is the line the inactive commander panel draws where a move
+// lands (DR-0004). It is drawn, not listed: the rows and cursors stay as
+// they are.
+type navGhost struct {
+	// After is the row the ghost line follows.
+	After int
+	// Dim is the source row, drawn as leaving, or -1.
+	Dim  int
+	Text string
+	// Blocked says the move cannot land: the ghost is the reason, drawn in
+	// the warning ink.
+	Blocked bool
+}
+
+// navLastRow is the index of the last row of session si, or of its
+// workspace ws when ws is not 0, and -1 when none is listed.
+func navLastRow(rows []navRow, si, ws int) int {
+	last := -1
+	for i, r := range rows {
+		if r.Session == si && (ws == 0 || (r.Kind != navRowSession && r.Workspace == ws)) {
+			last = i
+		}
+	}
+	return last
+}
+
+// navMoveGhost is the ghost of the move under the two cursors, and false
+// when there is none to draw: not in commander, a search in force, or a move
+// that would do nothing.
+func (m *OS) navMoveGhost() (navGhost, bool) {
+	if !m.navCommander() || m.navSearch() {
+		return navGhost{}, false
+	}
+	rows := m.navigatorRows()
+	a, o := m.navActiveList().Cursor, m.navOtherList().Cursor
+	if a < 0 || a >= len(rows) || o < 0 || o >= len(rows) {
+		return navGhost{}, false
+	}
+	src, dst := rows[a], rows[o]
+	srcSess, dstSess := &m.navigator.sessions[src.Session], &m.navigator.sessions[dst.Session]
+	_, valid := m.NavigatorMovePreview()
+	disp := m.workspaceDisplayNumber
+	g := navGhost{Dim: a}
+
+	if src.Kind == navRowWorkspace && dst.Kind == navRowSession && src.Session != dst.Session && srcSess.Host == dstSess.Host {
+		g.After = navLastRow(rows, dst.Session, 0)
+		bound := m.navBound(dstSess)
+		ws, ok := dstSess.freeWorkspace(bound)
+		if !ok {
+			// Right under the header the target cursor is on, where it is
+			// read, not at the session's end, which is often off the panel.
+			g.After, g.Dim, g.Blocked = o, -1, true
+			g.Text = fmt.Sprintf("✕ full (%d/%d workspaces)", len(dstSess.workspaces()), bound)
+			return g, true
+		}
+		if !valid {
+			return navGhost{}, false
+		}
+		g.Text = fmt.Sprintf("+ workspace %d (%s, from w%d)", disp(ws), plural.Count(srcSess.paneCount(src.Workspace), "pane"), disp(src.Workspace))
+		return g, true
+	}
+	if !valid {
+		return navGhost{}, false
+	}
+	ws, _ := m.navMoveTarget(src, dst)
+	g.After = navLastRow(rows, dst.Session, ws)
+	switch src.Kind {
+	case navRowPane:
+		g.Text = "+ ↳ " + srcSess.Panes[src.Pane].label() + " (move)"
+		if dst.Kind == navRowPane {
+			g.After = o
+		}
+	case navRowWorkspace:
+		if src.Session == dst.Session && dst.Kind == navRowWorkspace {
+			existing := srcSess.workspaces()
+			order := navReorderOrder(existing, src.Workspace, dst.Workspace)
+			landing := existing[slices.Index(order, src.Workspace)]
+			g.Text = fmt.Sprintf("↳ w%d -> w%d", disp(src.Workspace), disp(landing))
+			if name := srcSess.WorkspaceNames[src.Workspace]; name != "" {
+				g.Text += ": " + name
+			}
+		} else {
+			g.Text = fmt.Sprintf("+ ↳ w%d (%s) (move)", disp(src.Workspace), plural.Count(srcSess.paneCount(src.Workspace), "pane"))
+		}
+	default:
+		return navGhost{}, false
+	}
+	if g.After < 0 {
+		g.After = navLastRow(rows, dst.Session, 0)
+	}
+	return g, true
 }
 
 // NavigatorMoveItem moves the selected pane or workspace from the active panel
@@ -1520,19 +1701,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 	srcSess := m.navigator.sessions[srcRow.Session]
 	dstSess := m.navigator.sessions[dstRow.Session]
 
-	dstWorkspace := 1
-	switch dstRow.Kind {
-	case navRowPane:
-		dstWorkspace = dstSess.Panes[dstRow.Pane].Workspace
-	case navRowWorkspace:
-		dstWorkspace = dstRow.Workspace
-	case navRowSession:
-		if len(dstSess.Panes) > 0 {
-			dstWorkspace = dstSess.Panes[0].Workspace
-		} else {
-			dstWorkspace = 1
-		}
-	}
+	dstWorkspace, _ := m.navMoveTarget(srcRow, dstRow)
 
 	fromSess := srcSess.Name
 	toSess := dstSess.Name
@@ -1600,20 +1769,7 @@ func (m *OS) NavigatorMoveItem() tea.Cmd {
 		srcWs := srcRow.Workspace
 		if fromSess == toSess && dstRow.Kind == navRowWorkspace {
 			dstWs := dstRow.Workspace
-			existing := srcSess.workspaces()
-			var newOrder []int
-			for _, ws := range existing {
-				if ws == srcWs {
-					continue
-				}
-				newOrder = append(newOrder, ws)
-				if ws == dstWs {
-					newOrder = append(newOrder, srcWs)
-				}
-			}
-			if !slices.Contains(newOrder, srcWs) {
-				newOrder = append(newOrder, srcWs)
-			}
+			newOrder := navReorderOrder(srcSess.workspaces(), srcWs, dstWs)
 			m.navigator.cmdNotice = navMoveTense(preview, true)
 			m.MarkAllDirty()
 
