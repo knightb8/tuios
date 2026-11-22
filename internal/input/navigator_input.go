@@ -22,6 +22,8 @@ func handleChooseTree(_ tea.KeyPressMsg, o *app.OS) (*app.OS, tea.Cmd) {
 //   - v steps the layout: tree, flat, cards
 //   - / moves to the search line
 //   - esc and q close
+//   - in commander mode: tab switches panel, m moves, u undoes the last
+//     move, n makes, d closes
 //
 // In the search line every printable key is text, the movement keys that are
 // not letters still move, enter goes to the row, and esc leaves the search:
@@ -105,6 +107,10 @@ func handleNavigatorInput(msg tea.KeyPressMsg, o *app.OS) (*app.OS, tea.Cmd) {
 	case "m", "f6":
 		if o.NavigatorCommander() {
 			return o, o.NavigatorMoveItem()
+		}
+	case "u":
+		if o.NavigatorCommander() {
+			return o, o.NavigatorUndo()
 		}
 	case "n", "f7":
 		if o.NavigatorCommander() {

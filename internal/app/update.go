@@ -2824,6 +2824,9 @@ func (m *OS) handleMsg(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 
 	case NavigatorCmdDoneMsg:
 		m.navigator.cmdNotice = msg.Notice
+		if msg.Undo != nil && m.navigator.open {
+			m.navPushUndo(*msg.Undo)
+		}
 		m.navigator.sessions = m.navigatorSessions()
 		m.MarkAllDirty()
 		if m.DaemonClient != nil {

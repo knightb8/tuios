@@ -303,6 +303,11 @@ type navigatorState struct {
 	rightList  listnav.State // independent cursor and scroll for right panel
 	cmdNotice  string        // feedback status message
 	cmdPrompt  string        // prompt mode, e.g. "new"
+
+	// mover carries out commander moves; undo is the moves u puts back,
+	// newest last. Both go when the navigator closes (DR-0005).
+	mover navMover
+	undo  []navUndo
 }
 
 // NavigatorLoadedMsg is the answer of a detail load.
@@ -315,6 +320,9 @@ type NavigatorLoadedMsg struct {
 type NavigatorCmdDoneMsg struct {
 	Notice string
 	Err    error
+	// Undo, when set, is how to put the move back. It is pushed onto the
+	// open navigator's undo stack.
+	Undo *navUndo
 }
 
 // NavigatorOpen reports whether the navigator is up.
@@ -347,6 +355,7 @@ func (m *OS) OpenNavigator() tea.Cmd {
 		searching: typeFirst,
 		typeFirst: typeFirst,
 	}
+	m.navigator.mover = m.navDefaultMover()
 	m.navigatorCursorToCurrent()
 	m.navigator.rightList = m.navigator.list
 	m.MarkAllDirty()
@@ -1676,153 +1685,6 @@ func (m *OS) navMoveGhost() (navGhost, bool) {
 		g.After = navLastRow(rows, dst.Session, 0)
 	}
 	return g, true
-}
-
-// NavigatorMoveItem moves the selected pane or workspace from the active panel
-// to the target location highlighted in the other panel.
-func (m *OS) NavigatorMoveItem() tea.Cmd {
-	if !m.navCommander() {
-		return nil
-	}
-	preview, valid := m.NavigatorMovePreview()
-	if !valid {
-		if preview != "" {
-			m.navigator.cmdNotice = preview
-			m.MarkAllDirty()
-		}
-		return nil
-	}
-
-	rows := m.navigatorRows()
-	activeL := m.navActiveList()
-	otherL := m.navOtherList()
-	srcRow := rows[activeL.Cursor]
-	dstRow := rows[otherL.Cursor]
-	srcSess := m.navigator.sessions[srcRow.Session]
-	dstSess := m.navigator.sessions[dstRow.Session]
-
-	dstWorkspace, _ := m.navMoveTarget(srcRow, dstRow)
-
-	fromSess := srcSess.Name
-	toSess := dstSess.Name
-	host := srcSess.Host
-	build := ""
-	if m.DaemonClient != nil {
-		build = m.DaemonClient.ClientVersion()
-	}
-
-	if srcRow.Kind == navRowPane {
-		srcPane := srcSess.Panes[srcRow.Pane]
-		windowID := srcPane.ID
-		m.navigator.cmdNotice = navMoveTense(preview, true)
-		m.MarkAllDirty()
-
-		isSiblingMove := (dstRow.Kind == navRowPane)
-		var dstPaneID string
-		if isSiblingMove {
-			dstPaneID = dstSess.Panes[dstRow.Pane].ID
-		}
-
-		return func() tea.Msg {
-			c, err := dialSessionDaemon(host, build)
-			if err != nil {
-				return NavigatorCmdDoneMsg{Err: err}
-			}
-			defer func() { _ = c.Close() }()
-
-			if fromSess == toSess && isSiblingMove {
-				params := map[string]any{
-					"session": fromSess,
-					"window":  windowID,
-					"beside":  dstPaneID,
-					"side":    "down",
-				}
-				_, err = c.Call("move-window", params)
-			} else {
-				params := map[string]any{
-					"session":   fromSess,
-					"window":    windowID,
-					"workspace": dstWorkspace,
-				}
-				if fromSess != toSess {
-					params["to_session"] = toSess
-				}
-				_, err = c.Call("move-window", params)
-				if err == nil && isSiblingMove {
-					_, _ = c.Call("move-window", map[string]any{
-						"session": toSess,
-						"window":  windowID,
-						"beside":  dstPaneID,
-						"side":    "down",
-					})
-				}
-			}
-			notice := navMoveTense(preview, false)
-			if err != nil {
-				notice = fmt.Sprintf("Move failed: %v", err)
-			}
-			return NavigatorCmdDoneMsg{Notice: notice, Err: err}
-		}
-	}
-
-	if srcRow.Kind == navRowWorkspace {
-		srcWs := srcRow.Workspace
-		if fromSess == toSess && dstRow.Kind == navRowWorkspace {
-			dstWs := dstRow.Workspace
-			newOrder := navReorderOrder(srcSess.workspaces(), srcWs, dstWs)
-			m.navigator.cmdNotice = navMoveTense(preview, true)
-			m.MarkAllDirty()
-
-			return func() tea.Msg {
-				c, err := dialSessionDaemon(host, build)
-				if err != nil {
-					return NavigatorCmdDoneMsg{Err: err}
-				}
-				defer func() { _ = c.Close() }()
-				_, err = c.Call("set-workspace-order", map[string]any{
-					"session": fromSess,
-					"order":   newOrder,
-				})
-				notice := navMoveTense(preview, false)
-				if err != nil {
-					notice = fmt.Sprintf("Reorder failed: %v", err)
-				}
-				return NavigatorCmdDoneMsg{Notice: notice, Err: err}
-			}
-		}
-
-		var panesToMove []string
-		for _, p := range srcSess.Panes {
-			if p.Workspace == srcWs {
-				panesToMove = append(panesToMove, p.ID)
-			}
-		}
-		m.navigator.cmdNotice = navMoveTense(preview, true)
-		m.MarkAllDirty()
-
-		return func() tea.Msg {
-			c, err := dialSessionDaemon(host, build)
-			if err != nil {
-				return NavigatorCmdDoneMsg{Err: err}
-			}
-			defer func() { _ = c.Close() }()
-			for _, pid := range panesToMove {
-				params := map[string]any{
-					"session":   fromSess,
-					"window":    pid,
-					"workspace": dstWorkspace,
-				}
-				if fromSess != toSess {
-					params["to_session"] = toSess
-				}
-				if _, err := c.Call("move-window", params); err != nil {
-					return NavigatorCmdDoneMsg{Notice: fmt.Sprintf("Move failed: %v", err), Err: err}
-				}
-			}
-			return NavigatorCmdDoneMsg{Notice: navMoveTense(preview, false), Err: nil}
-		}
-	}
-	return nil
 }
 
 // navCommanderConfirmClose reports whether Pane Commander asks before closing

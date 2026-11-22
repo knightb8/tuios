@@ -84,15 +84,20 @@ func (m *OS) navigatorHints() []overlay.Hint {
 		if !valid {
 			moveLabel = "move (off)"
 		}
-		return []overlay.Hint{
+		hints := []overlay.Hint{
 			{Key: "Tab", Label: "panel"},
 			{Key: "m", Label: moveLabel},
-			{Key: "n", Label: "new"},
-			{Key: "d", Label: "close"},
-			{Key: "c", Label: "normal"},
-			{Key: overlay.EnterGlyph, Label: "go"},
-			{Key: "esc", Label: "close"},
 		}
+		if m.NavigatorCanUndo() {
+			hints = append(hints, overlay.Hint{Key: "u", Label: "undo"})
+		}
+		return append(hints,
+			overlay.Hint{Key: "n", Label: "new"},
+			overlay.Hint{Key: "d", Label: "close"},
+			overlay.Hint{Key: "c", Label: "normal"},
+			overlay.Hint{Key: overlay.EnterGlyph, Label: "go"},
+			overlay.Hint{Key: "esc", Label: "close"},
+		)
 	}
 	hints := []overlay.Hint{
 		{Key: overlay.EnterGlyph, Label: "go"},
